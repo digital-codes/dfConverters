@@ -80,6 +80,43 @@ export class tfConverters {
     return new Uint8ClampedArray(expandedArray);
   }
 
+  /**
+   * Resizes a channel tensor to [height, width] and normalizes to [0..1]
+   * (the shared webcam/sketch preprocessing step).
+   */
+  static resizeNormalized(tensor: tf.Tensor3D, size: [number, number]): tf.Tensor3D {
+    return tf.image
+      .resizeBilinear(tensor, [size[0], size[1]], true)
+      .div(tf.scalar(255)) as tf.Tensor3D;
+  }
+
+  /**
+   * Converts a 3- or 4-channel image tensor (values in [0..255]) to ImageData.
+   */
+  static async tensorToImageData(tensor: tf.Tensor3D): Promise<ImageData> {
+    if (tensor.shape.length !== 3) {
+      throw new Error('tensorToImageData requires a 3D image tensor');
+    }
+    const [height, width, channels] = tensor.shape;
+    if (channels !== 3 && channels !== 4) {
+      throw new Error('tensorToImageData requires 3 or 4 channels');
+    }
+    const pixels = (await tf.browser.toPixels(
+      tensor
+    )) as unknown as Uint8ClampedArray<ArrayBuffer>;
+    if (channels === 4) {
+      return new ImageData(pixels, width, height);
+    }
+    const rgba = new Uint8ClampedArray(height * width * 4);
+    for (let i = 0, j = 0; i < pixels.length; i += 3) {
+      rgba[j++] = pixels[i];
+      rgba[j++] = pixels[i + 1];
+      rgba[j++] = pixels[i + 2];
+      rgba[j++] = 255;
+    }
+    return new ImageData(rgba, width, height);
+  }
+
   static async toImageBlob(
     tensor: tf.Tensor3D,
     format: 'image/png' | 'image/jpeg' = 'image/png',
