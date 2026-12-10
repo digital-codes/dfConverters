@@ -69,7 +69,7 @@ export class tfConverters {
    * an RGBA byte array (A = fully opaque). Pure function, unit-testable
    * without a canvas.
    */
-  static tensorChannelsToRGBA(pixelData: ArrayLike<number>): Uint8ClampedArray {
+  static tensorChannelsToRGBA(pixelData: ArrayLike<number>): Uint8ClampedArray<ArrayBuffer> {
     const expandedArray = [] as number[];
     for (let i = 0; i < pixelData.length; i += 3) {
       expandedArray.push(pixelData[i] * 255);     // R
