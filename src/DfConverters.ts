@@ -10,8 +10,20 @@ export class tfConverters {
   static toTensor(dataFrame: DataFrame): tf.Tensor {
     const json = dataFrame.toJSON() as Array<Record<string, any>>;
     const values = json.map(row => dataFrame.columnNames().map(col => row[col]));
+    // reject non-numeric payloads early (danfojs silently produced NaN tensors)
+    values.forEach((row, r) =>
+      row.forEach((v, c) => {
+        if (typeof v !== 'number' && v !== null && v !== undefined) {
+          throw new Error(
+            `toTensor: non-numeric value at row ${r}, column "${dataFrame.columnNames()[c]}": ${String(v)}`
+          );
+        }
+      })
+    );
     const shape = [dataFrame.count(), dataFrame.columnNames().length];
-    const flattenedValues = values.flat();
+    const flattenedValues = values
+      .flat()
+      .map((v) => (v === null || v === undefined ? NaN : v));
     return tf.tensor(flattenedValues, shape);
   }
 
@@ -19,23 +31,30 @@ export class tfConverters {
    * Converts a tf.Tensor to a DataFrame.
    * @param tensor - The tf.Tensor to convert.
    * @param columns - Optional array of column names for the DataFrame.
+   *                  Defaults to col1..colN (dflib inference style).
    * @returns A Promise that resolves to a DataFrame instance.
    */
-  static fromTensor(tensor: tf.Tensor, columns?: string[]): Promise<DataFrame> {
+  static async fromTensor(tensor: tf.Tensor, columns?: string[]): Promise<DataFrame> {
     const shape = tensor.shape;
     if (shape.length !== 2) {
       throw new Error('Only 2D tensors can be converted to a DataFrame');
     }
 
+    const columnNames =
+      columns ?? Array.from({ length: shape[1] }, (_, i) => `col${i + 1}`);
+    if (columnNames.length !== shape[1]) {
+      throw new Error(`Column count (${columnNames.length}) does not match tensor width (${shape[1]})`);
+    }
+
     const values = tensor.arraySync() as number[][];
     const data = values.map(rowValues => {
       const row: Record<string, any> = {};
-      (columns || []).forEach((col, index) => {
+      columnNames.forEach((col, index) => {
         row[col] = rowValues[index];
       });
       return row;
     });
-    return Promise.resolve(new DataFrame(data, columns));
+    return Promise.resolve(new DataFrame(data, columnNames));
   }
 
   /**
@@ -45,6 +64,22 @@ export class tfConverters {
    * @param quality - Optional quality setting for JPEG (0 to 1).
    * @returns A Promise that resolves to a Blob representing the image.
    */
+  /**
+   * Maps normalized RGB channel values ([0..1], packed as R,G,B triplets) to
+   * an RGBA byte array (A = fully opaque). Pure function, unit-testable
+   * without a canvas.
+   */
+  static tensorChannelsToRGBA(pixelData: ArrayLike<number>): Uint8ClampedArray {
+    const expandedArray = [] as number[];
+    for (let i = 0; i < pixelData.length; i += 3) {
+      expandedArray.push(pixelData[i] * 255);     // R
+      expandedArray.push(pixelData[i + 1] * 255); // G
+      expandedArray.push(pixelData[i + 2] * 255); // B
+      expandedArray.push(255);                    // A (fully opaque)
+    }
+    return new Uint8ClampedArray(expandedArray);
+  }
+
   static async toImageBlob(
     tensor: tf.Tensor3D,
     format: 'image/png' | 'image/jpeg' = 'image/png',
@@ -57,15 +92,8 @@ export class tfConverters {
     const [height, width] = tensor.shape;
     const pixelData = await tensor.data();
 
-    const expandedArray = [] as number[];
-    for (let i = 0; i < pixelData.length; i += 3) {
-      expandedArray.push(pixelData[i] * 255);     // R
-      expandedArray.push(pixelData[i + 1] * 255); // G
-      expandedArray.push(pixelData[i + 2] * 255); // B
-      expandedArray.push(255);                    // A (fully opaque)
-    }
-    //const clampedArray = new Uint8ClampedArray(pixelData.map((v) => v * 255));
-    const clampedArray = new Uint8ClampedArray(expandedArray.map((v) => v * 255));
+    // input tensors carry normalized [0..1] channel values; scale exactly once
+    const clampedArray = tfConverters.tensorChannelsToRGBA(pixelData);
     const imageData = new ImageData(clampedArray, width, height);
 
     const canvas = document.createElement('canvas');
